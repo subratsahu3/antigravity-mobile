@@ -1,0 +1,47 @@
+{
+  "expo": {
+    "name": "Antigravity Mobile",
+    "slug": "antigravity-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.antigravity.mobile",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Unlock your encrypted API key vault and approve sensitive workspace actions."
+      }
+    },
+    "android": {
+      "package": "com.antigravity.mobile",
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#0B1020",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "output": "single",
+      "favicon": "./assets/favicon.png",
+      "name": "Antigravity Mobile",
+      "shortName": "Antigravity",
+      "themeColor": "#090D16",
+      "backgroundColor": "#090D16",
+      "display": "standalone",
+      "description": "Mobile AI Agentic IDE for Android and iOS"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-local-authentication"
+    ]
+  }
+}

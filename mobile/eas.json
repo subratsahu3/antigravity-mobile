@@ -1,0 +1,27 @@
+{
+  "cli": {
+    "version": ">= 15.0.0"
+  },
+  "build": {
+    "preview": {
+      "env": {
+        "EXPO_PUBLIC_SANDBOX_URL": "https://YOUR_DEPLOYED_SANDBOX_DOMAIN"
+      },
+      "android": {
+        "buildType": "apk"
+      },
+      "ios": {
+        "simulator": false
+      }
+    },
+    "production": {
+      "env": {
+        "EXPO_PUBLIC_SANDBOX_URL": "https://YOUR_DEPLOYED_SANDBOX_DOMAIN"
+      },
+      "android": {
+        "buildType": "app-bundle"
+      },
+      "ios": {}
+    }
+  }
+}

@@ -1,0 +1,19 @@
+services:
+  sandbox-api:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      NODE_ENV: production
+      PORT: 8787
+      JWT_SECRET: ${JWT_SECRET:?Set a 64-char random JWT_SECRET before starting}
+      SANDBOX_DRIVER: docker
+      SANDBOX_DOCKER_IMAGE: node:22-alpine
+      DATA_DIR: /app/data
+    volumes:
+      - sandbox_data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+volumes:
+  sandbox_data:

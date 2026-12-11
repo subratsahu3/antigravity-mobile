@@ -1,0 +1,16 @@
+export const theme = {
+  bg: '#090D16',
+  surface: '#111827',
+  surfaceElevated: '#1A2234',
+  border: '#263147',
+  text: '#F3F4F6',
+  textMuted: '#9CA3AF',
+  accent: '#38BDF8',
+  accentSoft: 'rgba(56, 189, 248, 0.14)',
+  success: '#34D399',
+  successSoft: 'rgba(52, 211, 153, 0.14)',
+  warning: '#FBBF24',
+  warningSoft: 'rgba(251, 191, 36, 0.14)',
+  danger: '#F87171',
+  dangerSoft: 'rgba(248, 113, 113, 0.14)',
+};

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-test/
+data/
+.env
+*.log
+.expo/
+android/
+ios/
+*.jks
+*.keystore
+keystore.properties

@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "ignoreDeprecations": "6.0",
+    "types": ["node"],
+    "outDir": "dist-test",
+    "rootDir": ".",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/types.ts",
+    "src/security/redaction.ts",
+    "src/security/urlValidator.ts",
+    "src/agent/geminiClient.ts",
+    "src/agent/agentRunner.ts",
+    "tests/**/*.ts"
+  ]
+}
