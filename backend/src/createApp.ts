@@ -1,7 +1,7 @@
 import cors from 'cors';
-import express, { type NextFunction, type Request, type Response } from 'express';
-import rateLimit from 'express-rate-limit';
-import helmet from 'helmet';
+import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
+import rateLimitImport from 'express-rate-limit';
+import helmetImport from 'helmet';
 import { ZodError } from 'zod';
 import type { AppConfig } from './config.js';
 import { createAuthRouter } from './routes/authRoutes.js';
@@ -15,11 +15,31 @@ interface HttpError extends Error {
   statusCode?: number;
 }
 
-export async function createApp(config: AppConfig): Promise<express.Express> {
-  const store = new UserProjectStore(config.dataDir);
-  await store.init();
+type MiddlewareFactory = (options?: Record<string, unknown>) => RequestHandler;
 
-  const workspace = new WorkspaceService(config.dataDir, config.sandboxMaxFileBytes);
+function resolveMiddlewareFactory(mod: unknown, name: string): MiddlewareFactory {
+  if (typeof mod === 'function') {
+    return mod as MiddlewareFactory;
+  }
+  if (mod && typeof mod === 'object' && 'default' in mod) {
+    const inner = (mod as { default?: unknown }).default;
+    if (typeof inner === 'function') {
+      return inner as MiddlewareFactory;
+    }
+  }
+  throw new TypeError(`Expected ${name} middleware factory function`);
+}
+
+const helmet = resolveMiddlewareFactory(helmetImport, 'helmet');
+const rateLimit = resolveMiddlewareFactory(rateLimitImport, 'express-rate-limit');
+
+export function createApp(config: AppConfig, app: express.Express = express()): express.Express {
+  const store = new UserProjectStore(config.dataDir, config.useVercelBlob);
+  const workspace = new WorkspaceService(
+    config.dataDir,
+    config.sandboxMaxFileBytes,
+    config.useVercelBlob
+  );
   const sandbox = new SandboxRunner(
     config.sandboxDriver,
     config.sandboxDockerImage,
@@ -27,14 +47,15 @@ export async function createApp(config: AppConfig): Promise<express.Express> {
     config.sandboxMaxOutputBytes
   );
 
-  const app = express();
   app.disable('x-powered-by');
+  if (config.isVercel) {
+    app.set('trust proxy', 1);
+  }
   app.use(helmet());
 
   app.use(
     cors({
       origin: (origin, callback) => {
-        // Native mobile apps send no Origin header; allow non-browser native requests
         if (!origin) {
           callback(null, true);
           return;
@@ -62,7 +83,7 @@ export async function createApp(config: AppConfig): Promise<express.Express> {
 
   const authLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 20,
+    max: 30,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many authentication attempts, please wait a minute.' },
@@ -76,11 +97,21 @@ export async function createApp(config: AppConfig): Promise<express.Express> {
     message: { error: 'Rate limit exceeded.' },
   });
 
+  app.get('/', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'antigravity-mobile-sandbox',
+      driver: config.sandboxDriver,
+      storage: config.useVercelBlob ? 'vercel-blob' : 'local',
+    });
+  });
+
   app.get('/health', (_req, res) => {
     res.json({
       ok: true,
       service: 'antigravity-mobile-sandbox',
       driver: config.sandboxDriver,
+      storage: config.useVercelBlob ? 'vercel-blob' : 'local',
       timestamp: new Date().toISOString(),
     });
   });

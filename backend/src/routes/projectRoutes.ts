@@ -171,7 +171,8 @@ export function createProjectRouter(
       const { command } = ExecSchema.parse(req.body);
       await store.getProject(req.auth!.sub, projectId);
       const root = workspace.getProjectRoot(req.auth!.sub, projectId);
-      const result = await sandbox.run(root, command);
+      const files = await workspace.exportProjectFiles(root);
+      const result = await sandbox.run(root, command, files);
       res.json(result);
     })
   );
@@ -189,13 +190,7 @@ export function createProjectRouter(
         res.status(400).json({ error: 'Invalid targetDir name' });
         return;
       }
-      const result = await sandbox.runGitArgs(root, [
-        'clone',
-        '--depth=1',
-        '--',
-        safeUrl.toString(),
-        safeTarget,
-      ]);
+      const result = await sandbox.cloneRepository(root, safeUrl, safeTarget, workspace);
       await store.touchProject(req.auth!.sub, projectId);
       res.json(result);
     })

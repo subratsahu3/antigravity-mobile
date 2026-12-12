@@ -5,7 +5,7 @@
   "build": {
     "preview": {
       "env": {
-        "EXPO_PUBLIC_SANDBOX_URL": "https://YOUR_DEPLOYED_SANDBOX_DOMAIN"
+        "EXPO_PUBLIC_SANDBOX_URL": "https://antigravity-mobile-api.vercel.app"
       },
       "android": {
         "buildType": "apk"
@@ -16,7 +16,7 @@
     },
     "production": {
       "env": {
-        "EXPO_PUBLIC_SANDBOX_URL": "https://YOUR_DEPLOYED_SANDBOX_DOMAIN"
+        "EXPO_PUBLIC_SANDBOX_URL": "https://antigravity-mobile-api.vercel.app"
       },
       "android": {
         "buildType": "app-bundle"

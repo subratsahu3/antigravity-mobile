@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hashPassword, verifyPassword } from '../security/crypto.js';
 import { assertSafeId } from '../security/pathJail.js';
+import { readPrivateBlobText, writePrivateBlobText } from '../storage/blobStorage.js';
 
 export type AuthMethod = 'email' | 'phone' | 'username';
 
@@ -46,18 +47,45 @@ export class StoreNotFoundError extends Error {
   }
 }
 
+const BLOB_STORE_KEY = 'antigravity/store.json';
+
 /**
- * Atomic JSON store for user accounts and project ownership metadata.
+ * Atomic user & project metadata store backed by local disk or Private Vercel Blob.
  */
 export class UserProjectStore {
   private readonly storePath: string;
   private writeQueue: Promise<void> = Promise.resolve();
+  private initPromise: Promise<void> | null = null;
 
-  constructor(private readonly dataDir: string) {
+  constructor(
+    private readonly dataDir: string,
+    private readonly useVercelBlob = false
+  ) {
     this.storePath = path.join(dataDir, 'store.json');
   }
 
   async init(): Promise<void> {
+    if (this.initPromise) {
+      return this.initPromise;
+    }
+    this.initPromise = this.doInit();
+    try {
+      await this.initPromise;
+    } catch (err) {
+      this.initPromise = null;
+      throw err;
+    }
+  }
+
+  private async doInit(): Promise<void> {
+    if (this.useVercelBlob) {
+      const existing = await readPrivateBlobText(BLOB_STORE_KEY);
+      if (existing === null) {
+        await this.writeAtomically({ users: [], projects: [] });
+      }
+      return;
+    }
+
     await fs.mkdir(this.dataDir, { recursive: true });
     try {
       await fs.access(this.storePath);
@@ -68,13 +96,24 @@ export class UserProjectStore {
   }
 
   private async readData(): Promise<StoreData> {
+    await this.init();
+    if (this.useVercelBlob) {
+      const raw = await readPrivateBlobText(BLOB_STORE_KEY);
+      if (!raw) return { users: [], projects: [] };
+      return JSON.parse(raw) as StoreData;
+    }
     const raw = await fs.readFile(this.storePath, 'utf8');
     return JSON.parse(raw) as StoreData;
   }
 
   private async writeAtomically(data: StoreData): Promise<void> {
+    const serialized = JSON.stringify(data, null, 2);
+    if (this.useVercelBlob) {
+      await writePrivateBlobText(BLOB_STORE_KEY, serialized);
+      return;
+    }
     const tmpPath = `${this.storePath}.${randomUUID()}.tmp`;
-    await fs.writeFile(tmpPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+    await fs.writeFile(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
     await fs.rename(tmpPath, this.storePath);
   }
 
@@ -139,7 +178,6 @@ export class UserProjectStore {
         (u.phone !== undefined && u.phone === normalized)
     );
     if (!user) {
-      // Constant-time work even for unknown users to hinder account enumeration timing
       hashPassword(password);
       return null;
     }
@@ -225,8 +263,7 @@ export class UserProjectStore {
 }
 
 export function normalizePhone(raw: string): string {
-  const cleaned = raw.trim().replace(/[\s()-]/g, '');
-  return cleaned;
+  return raw.trim().replace(/[\s()-]/g, '');
 }
 
 export function detectAuthType(raw: string): AuthMethod {
@@ -242,4 +279,3 @@ export function normalizeIdentifier(raw: string, authType: AuthMethod): string {
   }
   return raw.trim().toLowerCase();
 }
-

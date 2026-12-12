@@ -1,9 +1,9 @@
-import { createApp } from './app.js';
+import { createApp } from './createApp.js';
 import { loadConfig } from './config.js';
 
-async function main(): Promise<void> {
+function main(): void {
   const config = loadConfig();
-  const app = await createApp(config);
+  const app = createApp(config);
 
   const server = app.listen(config.port, () => {
     console.log(
@@ -18,7 +18,4 @@ async function main(): Promise<void> {
   process.on('SIGTERM', shutdown);
 }
 
-main().catch((err) => {
-  console.error('[antigravity-sandbox] startup failed:', err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+main();

@@ -2,12 +2,18 @@ import { NativeModules, Platform } from 'react-native';
 import { validateSandboxUrl } from '../security/urlValidator';
 
 /**
+ * Default free-tier Vercel cloud sandbox & storage backend.
+ */
+export const DEFAULT_CLOUD_SANDBOX_URL = 'https://antigravity-mobile-api.vercel.app';
+
+/**
  * Resolves the Cloud Sandbox API URL transparently so end users never have to type a server URL.
  *
  * Priority:
  * 1. User-saved custom URL in SecureStore (only if explicitly configured under Vault -> Advanced)
  * 2. Build-time EXPO_PUBLIC_SANDBOX_URL (set in .env / eas.json for Play Store & App Store builds)
  * 3. Automatic local/LAN dev endpoint in __DEV__ mode (extracts Expo Metro host IP on real phones)
+ * 4. Built-in default Vercel cloud sandbox URL for production releases
  */
 export function resolveBackendApiUrl(customSavedUrl?: string): {
   url: string | null;
@@ -37,7 +43,7 @@ export function resolveBackendApiUrl(customSavedUrl?: string): {
     return { url: devUrl, isLocalDev: true };
   }
 
-  return { url: null, isLocalDev: false };
+  return { url: DEFAULT_CLOUD_SANDBOX_URL, isLocalDev: false };
 }
 
 function isLocalUrl(url: string): boolean {

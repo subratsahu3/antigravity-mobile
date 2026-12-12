@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { createApp } from './app.js';
+import { createApp } from './createApp.js';
 import { loadConfig } from './config.js';
 import { hashPassword, redactSecrets, signJwt, verifyJwt, verifyPassword } from './security/crypto.js';
 import { PathSecurityError, resolveInJail } from './security/pathJail.js';
@@ -127,7 +127,7 @@ describe('API integration & tenant isolation', () => {
       SANDBOX_DRIVER: 'process',
     });
 
-    const app = await createApp(config);
+    const app = createApp(config);
     const server = app.listen(0);
     const port = (server.address() as AddressInfo).port;
     const base = `http://127.0.0.1:${port}`;

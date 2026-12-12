@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Sandbox } from '@vercel/sandbox';
 import { redactSecrets } from '../security/crypto.js';
+import type { WorkspaceService } from './workspaceService.js';
 
 export class SandboxCommandError extends Error {
   readonly statusCode = 400;
@@ -17,12 +19,11 @@ export interface ExecResult {
   stderr: string;
   timedOut: boolean;
   truncated: boolean;
-  driver: 'process' | 'docker';
+  driver: 'process' | 'docker' | 'vercel';
 }
 
 const SHELL_META_REGEX = /[;&|`$><\r\n]/;
 
-// Allowlisted binaries in local process sandbox mode (no shells, no privilege tools)
 const ALLOWED_PROCESS_BINARIES = new Set([
   'node',
   'npm',
@@ -38,7 +39,6 @@ const ALLOWED_PROCESS_BINARIES = new Set([
   'pwd',
 ]);
 
-// Blocked git subcommands/flags that can execute arbitrary shell commands
 const BLOCKED_GIT_FLAGS = new Set(['-c', '--upload-pack', '--exec', '--receive-pack']);
 
 /**
@@ -51,7 +51,7 @@ export function tokenizeCommand(command: string): string[] {
   }
   if (SHELL_META_REGEX.test(trimmed)) {
     throw new SandboxCommandError(
-      'Shell metacharacters (;, &, |, `, $, >, <, newlines) are blocked in process sandbox mode'
+      'Shell metacharacters (;, &, |, `, $, >, <, newlines) are blocked in sandbox mode'
     );
   }
 
@@ -130,15 +130,33 @@ function buildSanitizedEnv(): NodeJS.ProcessEnv {
   return safeEnv;
 }
 
+function truncateText(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) {
+    return { text: redactSecrets(text), truncated: false };
+  }
+  return {
+    text: redactSecrets(buf.subarray(0, maxBytes).toString('utf8')),
+    truncated: true,
+  };
+}
+
 export class SandboxRunner {
   constructor(
-    private readonly driver: 'process' | 'docker',
+    private readonly driver: 'process' | 'docker' | 'vercel',
     private readonly dockerImage: string,
     private readonly timeoutMs: number,
     private readonly maxOutputBytes: number
   ) {}
 
-  async run(projectRoot: string, command: string): Promise<ExecResult> {
+  async run(
+    projectRoot: string,
+    command: string,
+    workspaceFiles?: Array<{ path: string; content: string }>
+  ): Promise<ExecResult> {
+    if (this.driver === 'vercel') {
+      return this.runVercelSandbox(command, workspaceFiles ?? []);
+    }
     if (this.driver === 'docker') {
       return this.runDocker(projectRoot, command);
     }
@@ -146,6 +164,122 @@ export class SandboxRunner {
     const { bin, args } = validateProcessCommand(tokens);
     const resolved = this.resolveExecutable(bin, args);
     return this.spawnBounded(resolved.bin, resolved.args, projectRoot, 'process');
+  }
+
+  async cloneRepository(
+    projectRoot: string,
+    safeUrl: URL,
+    targetDir: string,
+    workspace: WorkspaceService
+  ): Promise<ExecResult> {
+    if (this.driver === 'vercel') {
+      return this.cloneInVercelSandbox(projectRoot, safeUrl, targetDir, workspace);
+    }
+    return this.spawnBounded(
+      'git',
+      ['clone', '--depth=1', '--', safeUrl.toString(), targetDir],
+      projectRoot,
+      this.driver === 'docker' ? 'docker' : 'process'
+    );
+  }
+
+  private async runVercelSandbox(
+    command: string,
+    workspaceFiles: Array<{ path: string; content: string }>
+  ): Promise<ExecResult> {
+    const tokens = tokenizeCommand(command);
+    const { bin, args } = validateProcessCommand(tokens);
+
+    const sandbox = await Sandbox.create({
+      timeout: Math.max(this.timeoutMs * 4, 60000),
+      persistent: false,
+      networkPolicy: 'deny-all',
+    });
+
+    try {
+      if (workspaceFiles.length > 0) {
+        await sandbox.writeFiles(
+          workspaceFiles.map((f) => ({
+            path: f.path,
+            content: Buffer.from(f.content, 'utf8'),
+          }))
+        );
+      }
+
+      const cmdResult = await sandbox.runCommand(bin, args, {
+        timeoutMs: this.timeoutMs,
+      });
+
+      const [rawOut, rawErr] = await Promise.all([cmdResult.stdout(), cmdResult.stderr()]);
+      const out = truncateText(rawOut, this.maxOutputBytes);
+      const err = truncateText(rawErr, this.maxOutputBytes);
+
+      return {
+        exitCode: cmdResult.exitCode,
+        stdout: out.text,
+        stderr: err.text,
+        timedOut: false,
+        truncated: out.truncated || err.truncated,
+        driver: 'vercel',
+      };
+    } catch (err) {
+      throw new SandboxCommandError(
+        redactSecrets(err instanceof Error ? err.message : 'Vercel Sandbox execution failed')
+      );
+    } finally {
+      await sandbox.stop().catch(() => undefined);
+    }
+  }
+
+  private async cloneInVercelSandbox(
+    projectRoot: string,
+    safeUrl: URL,
+    targetDir: string,
+    workspace: WorkspaceService
+  ): Promise<ExecResult> {
+    const sandbox = await Sandbox.create({
+      source: {
+        type: 'git',
+        url: safeUrl.toString(),
+        depth: 1,
+      },
+      timeout: 60000,
+      persistent: false,
+      networkPolicy: 'deny-all',
+    });
+
+    try {
+      const lsResult = await sandbox.runCommand('git', ['ls-files'], { timeoutMs: 10000 });
+      const fileList = (await lsResult.stdout())
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 80);
+
+      let importedCount = 0;
+      for (const rel of fileList) {
+        if (rel.includes('..') || rel.startsWith('/')) continue;
+        const buf = await sandbox.readFileToBuffer({ path: rel });
+        if (!buf || buf.length > 256 * 1024 || buf.includes(0)) continue;
+        await workspace.writeFile(projectRoot, `${targetDir}/${rel}`, buf.toString('utf8'));
+        importedCount++;
+      }
+
+      return {
+        exitCode: lsResult.exitCode,
+        stdout: `Cloned ${importedCount} text files into ${targetDir}/`,
+        stderr: redactSecrets(await lsResult.stderr()),
+        timedOut: false,
+        truncated: false,
+        driver: 'vercel',
+      };
+    } catch (err) {
+      throw new SandboxCommandError(
+        redactSecrets(err instanceof Error ? err.message : 'Git clone failed in Vercel Sandbox')
+      );
+    } finally {
+      await sandbox.stop().catch(() => undefined);
+    }
   }
 
   private resolveExecutable(bin: string, args: string[]): { bin: string; args: string[] } {
@@ -157,10 +291,6 @@ export class SandboxRunner {
       }
     }
     return { bin, args };
-  }
-
-  async runGitArgs(projectRoot: string, args: string[]): Promise<ExecResult> {
-    return this.spawnBounded('git', args, projectRoot, 'process');
   }
 
   private runDocker(projectRoot: string, command: string): Promise<ExecResult> {

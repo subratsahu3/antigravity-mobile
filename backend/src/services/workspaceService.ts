@@ -1,6 +1,13 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { assertSafeId, PathSecurityError, resolveInJail, toRelativePosix } from '../security/pathJail.js';
+import {
+  deletePrivateBlob,
+  deletePrivateBlobPrefix,
+  listPrivateBlobs,
+  readPrivateBlobText,
+  writePrivateBlobText,
+} from '../storage/blobStorage.js';
 
 export interface FileEntry {
   path: string;
@@ -34,19 +41,35 @@ const IGNORED_DIRS = new Set(['.git', 'node_modules', '.expo', 'dist', '__pycach
 const MAX_LIST_ENTRIES = 2000;
 const MAX_SEARCH_MATCHES = 100;
 
+function assertSafeVirtualRelPath(relPath: string): string {
+  if (relPath.includes('\0')) {
+    throw new PathSecurityError('Null byte in path is forbidden');
+  }
+  const normalized = relPath.replaceAll('\\', '/').trim();
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+    throw new PathSecurityError('Invalid or absolute paths are forbidden');
+  }
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.length === 0 || segments.some((s) => s === '.' || s === '..')) {
+    throw new PathSecurityError('Path traversal is forbidden');
+  }
+  return segments.join('/');
+}
+
 export class WorkspaceService {
   constructor(
     private readonly dataDir: string,
-    private readonly maxFileBytes: number
+    private readonly maxFileBytes: number,
+    private readonly useVercelBlob = false
   ) {}
 
   getProjectRoot(ownerId: string, projectId: string): string {
-    return path.join(
-      this.dataDir,
-      'workspaces',
-      assertSafeId(ownerId, 'ownerId'),
-      assertSafeId(projectId, 'projectId')
-    );
+    const safeOwner = assertSafeId(ownerId, 'ownerId');
+    const safeProject = assertSafeId(projectId, 'projectId');
+    if (this.useVercelBlob) {
+      return `antigravity/workspaces/${safeOwner}/${safeProject}`;
+    }
+    return path.join(this.dataDir, 'workspaces', safeOwner, safeProject);
   }
 
   async initProjectWorkspace(
@@ -56,7 +79,9 @@ export class WorkspaceService {
     projectName: string
   ): Promise<string> {
     const root = this.getProjectRoot(ownerId, projectId);
-    await fs.mkdir(root, { recursive: true });
+    if (!this.useVercelBlob) {
+      await fs.mkdir(root, { recursive: true });
+    }
 
     if (template === 'node-ts') {
       await this.writeFile(
@@ -93,15 +118,40 @@ export class WorkspaceService {
 
   async deleteProjectWorkspace(ownerId: string, projectId: string): Promise<void> {
     const root = this.getProjectRoot(ownerId, projectId);
+    if (this.useVercelBlob) {
+      await deletePrivateBlobPrefix(`${root}/`);
+      return;
+    }
     await fs.rm(root, { recursive: true, force: true });
   }
 
   async deleteUserWorkspaces(ownerId: string): Promise<void> {
-    const userRoot = path.join(this.dataDir, 'workspaces', assertSafeId(ownerId, 'ownerId'));
+    const safeOwner = assertSafeId(ownerId, 'ownerId');
+    if (this.useVercelBlob) {
+      await deletePrivateBlobPrefix(`antigravity/workspaces/${safeOwner}/`);
+      return;
+    }
+    const userRoot = path.join(this.dataDir, 'workspaces', safeOwner);
     await fs.rm(userRoot, { recursive: true, force: true });
   }
 
   async listFiles(projectRoot: string): Promise<FileEntry[]> {
+    if (this.useVercelBlob) {
+      const prefix = `${projectRoot}/`;
+      const blobs = await listPrivateBlobs(prefix);
+      const entries: FileEntry[] = [];
+      for (const blob of blobs) {
+        if (entries.length >= MAX_LIST_ENTRIES) break;
+        const rel = blob.pathname.slice(prefix.length);
+        if (!rel) continue;
+        const firstSeg = rel.split('/')[0] ?? '';
+        if (IGNORED_DIRS.has(firstSeg)) continue;
+        entries.push({ path: rel, type: 'file', sizeBytes: blob.size });
+      }
+      entries.sort((a, b) => a.path.localeCompare(b.path));
+      return entries;
+    }
+
     const rootReal = await fs.realpath(projectRoot);
     const entries: FileEntry[] = [];
 
@@ -112,7 +162,7 @@ export class WorkspaceService {
 
       for (const dirent of dirents) {
         if (entries.length >= MAX_LIST_ENTRIES) break;
-        if (dirent.isSymbolicLink()) continue; // Never follow symlinks during tree walk
+        if (dirent.isSymbolicLink()) continue;
         if (dirent.isDirectory() && IGNORED_DIRS.has(dirent.name)) continue;
 
         const full = path.join(dirReal, dirent.name);
@@ -132,7 +182,25 @@ export class WorkspaceService {
     return entries;
   }
 
-  async readFile(projectRoot: string, relPath: string): Promise<{ path: string; content: string; sizeBytes: number }> {
+  async readFile(
+    projectRoot: string,
+    relPath: string
+  ): Promise<{ path: string; content: string; sizeBytes: number }> {
+    if (this.useVercelBlob) {
+      const safeRel = assertSafeVirtualRelPath(relPath);
+      const content = await readPrivateBlobText(`${projectRoot}/${safeRel}`);
+      if (content === null) {
+        throw new WorkspaceNotFoundError(`File not found: ${relPath}`);
+      }
+      const sizeBytes = Buffer.byteLength(content, 'utf8');
+      if (sizeBytes > this.maxFileBytes) {
+        throw new WorkspaceValidationError(
+          `File exceeds maximum allowed size (${this.maxFileBytes} bytes)`
+        );
+      }
+      return { path: safeRel, content, sizeBytes };
+    }
+
     const target = await resolveInJail(projectRoot, relPath);
     let stat;
     try {
@@ -156,13 +224,24 @@ export class WorkspaceService {
     return { path: toRelativePosix(rootReal, target), content, sizeBytes: stat.size };
   }
 
-  async writeFile(projectRoot: string, relPath: string, content: string): Promise<{ path: string; sizeBytes: number }> {
+  async writeFile(
+    projectRoot: string,
+    relPath: string,
+    content: string
+  ): Promise<{ path: string; sizeBytes: number }> {
     const bytes = Buffer.byteLength(content, 'utf8');
     if (bytes > this.maxFileBytes) {
       throw new WorkspaceValidationError(
         `Content exceeds maximum allowed file size (${this.maxFileBytes} bytes)`
       );
     }
+
+    if (this.useVercelBlob) {
+      const safeRel = assertSafeVirtualRelPath(relPath);
+      await writePrivateBlobText(`${projectRoot}/${safeRel}`, content);
+      return { path: safeRel, sizeBytes: bytes };
+    }
+
     const target = await resolveInJail(projectRoot, relPath);
     const rootReal = await fs.realpath(projectRoot);
     if (target === rootReal) {
@@ -206,6 +285,22 @@ export class WorkspaceService {
   }
 
   async deleteFile(projectRoot: string, relPath: string): Promise<{ path: string }> {
+    if (this.useVercelBlob) {
+      const safeRel = assertSafeVirtualRelPath(relPath);
+      const exactKey = `${projectRoot}/${safeRel}`;
+      const matches = await listPrivateBlobs(exactKey);
+      const exactOrChild = matches.filter(
+        (b) => b.pathname === exactKey || b.pathname.startsWith(`${exactKey}/`)
+      );
+      if (exactOrChild.length === 0) {
+        throw new WorkspaceNotFoundError(`Path not found: ${relPath}`);
+      }
+      for (const blob of exactOrChild) {
+        await deletePrivateBlob(blob.url);
+      }
+      return { path: safeRel };
+    }
+
     const target = await resolveInJail(projectRoot, relPath);
     const rootReal = await fs.realpath(projectRoot);
     if (target === rootReal) {
@@ -237,9 +332,8 @@ export class WorkspaceService {
       if (entry.type !== 'file') continue;
       if ((entry.sizeBytes ?? 0) > 256 * 1024) continue;
 
-      const full = await resolveInJail(projectRoot, entry.path);
-      const raw = await fs.readFile(full, 'utf8');
-      const lines = raw.split(/\r?\n/);
+      const { content } = await this.readFile(projectRoot, entry.path);
+      const lines = content.split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i] ?? '';
         if (line.toLowerCase().includes(lowerNeedle)) {
@@ -254,5 +348,25 @@ export class WorkspaceService {
     }
 
     return matches;
+  }
+
+  async exportProjectFiles(
+    projectRoot: string
+  ): Promise<Array<{ path: string; content: string }>> {
+    const entries = await this.listFiles(projectRoot);
+    const out: Array<{ path: string; content: string }> = [];
+    let totalBytes = 0;
+
+    for (const entry of entries) {
+      if (entry.type !== 'file') continue;
+      if (out.length >= 200) break;
+      const size = entry.sizeBytes ?? 0;
+      if (size > this.maxFileBytes || totalBytes + size > 4 * 1024 * 1024) continue;
+      const file = await this.readFile(projectRoot, entry.path);
+      out.push({ path: file.path, content: file.content });
+      totalBytes += file.sizeBytes;
+    }
+
+    return out;
   }
 }
