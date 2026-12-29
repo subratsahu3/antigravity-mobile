@@ -10,3 +10,8 @@ ios/
 *.jks
 *.keystore
 keystore.properties
+
+# Security & cache hygiene
+__pycache__/
+*.py[cod]
+security-artifacts/
