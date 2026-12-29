@@ -50,7 +50,7 @@ jobs:
         run: |
           touch dist/web/.nojekyll
           cp dist/web/index.html dist/web/404.html
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist/web
 
